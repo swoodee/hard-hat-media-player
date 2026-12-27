@@ -23,6 +23,7 @@ public partial class SubtitleSearchWindow : Window
     public SubtitleSearchWindow(Window owner, SubtitleService subs, PlayerViewModel player, LibraryStore store, string videoPath)
     {
         InitializeComponent();
+        Loaded += (_, _) => Controls.Motion.Enter((FrameworkElement)Content, fromY: 10);
         Owner = owner;
         _subs = subs;
         _player = player;

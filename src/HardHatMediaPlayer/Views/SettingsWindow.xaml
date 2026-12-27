@@ -1,0 +1,24 @@
+<Window x:Class="HardHatMediaPlayer.Views.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctl="clr-namespace:HardHatMediaPlayer.Controls"
+        Title="Settings" Width="640" Height="620" MinWidth="480" MinHeight="380"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="CanResize"
+        WindowStyle="None" Background="{StaticResource PopupBrush}" Foreground="{StaticResource TextBrush}"
+        FontFamily="{StaticResource UiFont}" FontSize="13" UseLayoutRounding="True" PreviewKeyDown="OnKeyDown">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="48" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+    <DockPanel>
+        <Grid DockPanel.Dock="Top" Height="48" Margin="24,0,8,0">
+            <TextBlock Text="Settings" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <Button Style="{StaticResource IconButton}" Width="32" Height="32" Padding="8" HorizontalAlignment="Right" ToolTip="Close" Click="OnClose"
+                    WindowChrome.IsHitTestVisibleInChrome="True">
+                <ctl:Icon Data="{StaticResource I.X}" StrokeThickness="1.6"/>
+            </Button>
+        </Grid>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+            <StackPanel x:Name="Body" Margin="24,0,24,24"/>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

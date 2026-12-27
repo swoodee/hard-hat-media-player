@@ -22,6 +22,8 @@ public interface IUiServices
     string? Prompt(string title, string hint, string initial, string okText);
     bool Confirm(string title, string message, string okText);
     void ShowSubtitleSearch(string videoPath);
+    void ShowSettings();
+    string? PickSaveFile(string filter, string name);
 }
 
 public sealed partial class RailItem : ObservableObject
@@ -45,14 +47,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public PlayerViewModel Player { get; }
     public PanelViewModel Panel { get; } = new();
     public SubtitleService Subtitles { get; }
+    public FrameGrabber Frames { get; }
+    public PosterService Posters { get; }
+    public Translator Translator { get; } = new();
+    public WordList Words { get; } = new();
     public ObservableCollection<RailItem> Rail { get; } = new();
 
     [ObservableProperty] private bool _isPanelOpen;
     [ObservableProperty] private bool _isPanelWide;
     [ObservableProperty] private bool _isFullscreen;
+
+    /// <summary>A small always-on-top window with just the video and the main controls.</summary>
+    [ObservableProperty] private bool _isMini;
     [ObservableProperty] private bool _isQueueOpen;
 
     public event Action? FullscreenToggled;
+    public event Action? MiniToggled;
     public event Action? ShortcutsRequested;
 
     public MainViewModel(IUiServices ui, Dispatcher dispatcher)
@@ -63,6 +73,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Player = new PlayerViewModel(Store, dispatcher);
         _meta = new MetadataService(Player.LibVLC, Store, dispatcher);
         Subtitles = new SubtitleService(Store.Data.Subtitles);
+        Frames = new FrameGrabber(Player.LibVLC);
+        Posters = new PosterService(Player.LibVLC, Store);
+        Panel.CardView = Store.Data.CardView;
+        Panel.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(PanelViewModel.CardView)) Store.Data.CardView = Panel.CardView; };
         Player.MediaStarted += path => _ = AutoSubtitlesAsync(path);
         _isPanelOpen = Store.Data.PanelOpen;
         _isQueueOpen = Store.Data.QueueOpen;
@@ -72,6 +86,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Rail.Add(new RailItem { Key = "music", Label = "Music", Icon = Ico("Music"), Page = MusicPage });
         Rail.Add(new RailItem { Key = "network", Label = "Network", Icon = Ico("Network"), Page = NetworkPage });
         Rail.Add(new RailItem { Key = "playlists", Label = "Playlists", Icon = Ico("Playlist"), Page = PlaylistsPage });
+        Rail.Add(new RailItem { Key = "words", Label = "Words", Icon = Ico("Words"), Page = WordsPage });
         Rail.Add(new RailItem { Key = "history", Label = "History", Icon = Ico("History"), Page = HistoryPage });
 
         Panel.RailChanged += key => { foreach (var r in Rail) r.IsSelected = r.Key == key; };
@@ -96,9 +111,33 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         Panel.Navigate(HomePage);
         RescanMusic();
+        if (UpdateService.IsNewer(Store.Data.LatestVersion, UpdateService.Current)) UpdateVersion = Store.Data.LatestVersion;
+        _ = CheckForUpdatesAsync(force: false);
     }
 
     private readonly DispatcherTimer _metaRefresh;
+
+    /// <summary>A newer version than this one, or null.</summary>
+    [ObservableProperty] private string? _updateVersion;
+
+    /// <summary>Returns the newest version, or null when it wasn't checked or GitHub can't be reached.</summary>
+    public async Task<string?> CheckForUpdatesAsync(bool force)
+    {
+        if (!force)
+        {
+            if (!Store.Data.CheckForUpdates || DateTime.Now - Store.Data.LastUpdateCheck < TimeSpan.FromHours(20)) return null;
+            await Task.Delay(TimeSpan.FromSeconds(6)); // starting up comes first
+        }
+        var latest = await UpdateService.LatestAsync();
+        if (latest is null) return null;
+        Store.Data.LastUpdateCheck = DateTime.Now;
+        Store.Data.LatestVersion = latest;
+        UpdateVersion = UpdateService.IsNewer(latest, UpdateService.Current) ? latest : null;
+        return latest;
+    }
+
+    [RelayCommand]
+    private void OpenUpdate() => Process.Start(new ProcessStartInfo(UpdateService.ReleasesPage) { UseShellExecute = true });
 
     partial void OnIsPanelOpenChanged(bool value) => Store.Data.PanelOpen = value;
     partial void OnIsQueueOpenChanged(bool value) => Store.Data.QueueOpen = value;
@@ -129,6 +168,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand] private void TogglePanelWide() => IsPanelWide = !IsPanelWide;
     [RelayCommand] private void ToggleQueue() => IsQueueOpen = !IsQueueOpen;
     [RelayCommand] private void ToggleFullscreen() => FullscreenToggled?.Invoke();
+    [RelayCommand] private void ToggleMini() => MiniToggled?.Invoke();
 
     [RelayCommand]
     private void OpenSource()
@@ -237,10 +277,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         return menu;
     }
 
-    private static string FolderTitle(string dir)
+    private string FolderTitle(string dir)
     {
         var name = Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        return string.IsNullOrEmpty(name) ? dir : name;
+        return string.IsNullOrEmpty(name) ? dir : Store.Tidy(name);
     }
 
     public IReadOnlyList<MenuAction> MainMenu() => new List<MenuAction>
@@ -256,7 +296,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         new("Show library panel", TogglePanel, IsChecked: IsPanelOpen, Gesture: "Ctrl+B"),
         new("Show queue", ToggleQueue, IsChecked: IsQueueOpen, Gesture: "Q"),
         new("Fullscreen", ToggleFullscreen, Gesture: "F11"),
+        new("Mini player", ToggleMini, Gesture: "I"),
         MenuAction.Separator,
+        new("Settings…", _ui.ShowSettings, Gesture: "Ctrl+,"),
         new("Keyboard shortcuts", () => ShortcutsRequested?.Invoke(), Gesture: "F1"),
         new("About", ShowAbout),
         new("Exit", () => Application.Current.MainWindow?.Close(), Gesture: "Alt+F4"),
@@ -319,6 +361,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             items.Add(new MenuAction("Second subtitle (translation)", Children: SecondSubtitleMenu(), Gesture: "Shift+V"));
             items.Add(new MenuAction("Blur the translation", () => Player.BlurTranslation = !Player.BlurTranslation,
                 IsChecked: Player.BlurTranslation, Gesture: "C"));
+            items.Add(new MenuAction("Click words to translate", () => Player.ClickableSubtitles = !Player.ClickableSubtitles,
+                IsChecked: Player.ClickableSubtitles, Gesture: "W"));
             items.Add(new MenuAction("Line by line", Children: new[]
             {
                 new MenuAction("Replay the line", Player.ReplayLine, Gesture: "R"),
@@ -405,6 +449,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         "Licensed under the GNU GPL v3 or later.\n" +
         "Playback: libVLC and LibVLCSharp by VideoLAN (LGPL 2.1+).\n" +
         "Interface based on “VLC Redesign” by Juxtopposed (Figma Community, CC BY 4.0).\n" +
+        "Posters (optional): this product uses the TMDB API but is not endorsed or certified by TMDB.\n" +
         "Icon: “Hard Hat” by sentya irma from Noun Project (CC BY 3.0).\n\n" +
         $"Library data: {LibraryStore.AppDir}", "OK");
 
@@ -509,6 +554,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        Frames.Dispose(); // before the player, which owns libVLC
+        Posters.Dispose();
         Player.Dispose();
         Subtitles.Dispose();
     }

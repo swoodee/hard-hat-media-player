@@ -89,6 +89,12 @@ public sealed class LibraryData
     public double WindowWidth { get; set; }
     public double WindowHeight { get; set; }
     public bool WindowMaximized { get; set; }
+
+    /// <summary>The mini player's last place and size; zero width until it was used.</summary>
+    public double MiniLeft { get; set; }
+    public double MiniTop { get; set; }
+    public double MiniWidth { get; set; }
+    public double MiniHeight { get; set; }
     public SubtitleSettings Subtitles { get; set; } = new();
 
     /// <summary>Per-folder presets, keyed by <see cref="LibraryStore.PresetKey"/>.</summary>
@@ -103,6 +109,36 @@ public sealed class LibraryData
 
     /// <summary>Blur the second (translation) subtitle until the pointer is over it.</summary>
     public bool BlurTranslation { get; set; }
+
+    /// <summary>Hard Hat draws the main subtitle itself, so its words can be clicked for a translation.</summary>
+    public bool ClickableSubtitles { get; set; }
+
+    /// <summary>Two-letter code to translate clicked words into; empty: the second subtitle's or Windows' language.</summary>
+    public string TranslateTo { get; set; } = "";
+
+    // ---- Settings page ----
+
+    /// <summary>Start unfinished videos where you left off.</summary>
+    public bool ResumePlayback { get; set; } = true;
+
+    /// <summary>Show a frame of the video while pointing at the timeline.</summary>
+    public bool SeekPreviews { get; set; } = true;
+
+    /// <summary>Show "Rango (2011)" for "Rango.2011.2160p.BluRay.x265".</summary>
+    public bool CleanTitles { get; set; } = true;
+
+    /// <summary>Library pages with videos as picture cards instead of a list.</summary>
+    public bool CardView { get; set; } = true;
+
+    /// <summary>The user's own TMDB key for posters and descriptions; empty means nothing is asked online.</summary>
+    public string TmdbKey { get; set; } = "";
+
+    /// <summary>Ask GitHub once a day whether a newer version exists.</summary>
+    public bool CheckForUpdates { get; set; } = true;
+    public DateTime LastUpdateCheck { get; set; }
+
+    /// <summary>The newest version seen by the last check, so the notice survives a restart.</summary>
+    public string? LatestVersion { get; set; }
 }
 
 /// <summary>Library, playlists and history, persisted as JSON in %APPDATA%\HardHatMediaPlayer.</summary>
@@ -231,6 +267,15 @@ public sealed class LibraryStore
     }
 
     public void ForgetPreset(string folder) => Data.FolderPresets.Remove(PresetKey(folder));
+
+    /// <summary>The name shown for a file: videos get their release marks removed (a setting).</summary>
+    public string DisplayName(string path)
+    {
+        var name = MediaScanner.DisplayName(path);
+        return MediaScanner.KindOf(path) == MediaKind.Video ? Tidy(name) : name;
+    }
+
+    public string Tidy(string name) => Data.CleanTitles ? TitleParser.Parse(name).Display : name;
 
     public AudioMeta? MetaFor(string path) => Data.Meta.TryGetValue(path, out var m) ? m : null;
 

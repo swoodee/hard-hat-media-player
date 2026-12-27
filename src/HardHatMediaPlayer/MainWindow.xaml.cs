@@ -51,6 +51,15 @@ public partial class MainWindow : Window, IUiServices
         _vm.Player.PropertyChanged += OnPlayerChanged;
         UpdateTranslationBlur();
         _vm.FullscreenToggled += ToggleFullscreen;
+        _vm.MiniToggled += ToggleMini;
+        _vm.Panel.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(PanelViewModel.ShowsCards)) UpdateCards(); };
+        UpdateCards();
+        _vm.Panel.RailChanged += _ => Motion.Enter(PanelList, fromX: 14); // a page was opened (not refreshed)
+        Motion.EnterWhenShown(LibraryPanel, fromX: -16);
+        Motion.EnterWhenShown(QueuePanel, fromX: 24);
+        Motion.EnterWhenShown(ShortcutsLayer);
+        Motion.EnterWhenShown(WordCard, fromY: 8);
+        Motion.EnterWhenShown(SeekPreview, fromY: 6, ms: 110);
         _vm.ShortcutsRequested += ToggleShortcuts;
         _vm.Player.Osd += ShowOsd;
         _vm.Player.PlayToggled += FlashPlayState;
@@ -86,9 +95,53 @@ public partial class MainWindow : Window, IUiServices
         Loaded += (_, _) =>
         {
             UpdateColumns();
-            if (_startupFiles.Length > 0) _vm.Play(_startupFiles);
+            OpenBatch(_startupFiles.Concat(EarlyFiles?.Invoke() ?? Array.Empty<string>()).ToArray());
         };
         Closing += OnClosing;
+    }
+
+    // ---- Files opened while the player is already running ----
+
+    private readonly System.Collections.Generic.List<string> _incoming = new();
+    private DispatcherTimer? _incomingTimer;
+    private DateTime _lastExternalOpen;
+
+    /// <summary>Files that later launches sent while this window was still starting.</summary>
+    public Func<string[]>? EarlyFiles { get; set; }
+
+    /// <summary>
+    /// Explorer starts one process per selected file, so files are collected for a moment and opened together.
+    /// Stragglers of the same selection join the queue instead of replacing what just started.
+    /// </summary>
+    public void OpenFromAnotherLaunch(string[] files)
+    {
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        if (files.Length == 0) return;
+        if (_incoming.Count == 0 && (DateTime.Now - _lastExternalOpen).TotalSeconds < 2.5)
+        {
+            var queued = _vm.Player.Queue.Select(q => q.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var extra = files.Where(f => !queued.Contains(f)).ToArray();
+            if (extra.Length > 0) _vm.Enqueue(extra);
+            return;
+        }
+        _incoming.AddRange(files);
+        _incomingTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(350), DispatcherPriority.Normal, (_, _) =>
+        {
+            _incomingTimer!.Stop();
+            var batch = _incoming.ToArray();
+            _incoming.Clear();
+            OpenBatch(batch);
+        }, Dispatcher);
+        _incomingTimer.Stop();
+        _incomingTimer.Start();
+    }
+
+    private void OpenBatch(string[] files)
+    {
+        if (files.Length == 0) return;
+        _lastExternalOpen = DateTime.Now;
+        _vm.Play(files.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(f => f, Services.NaturalComparer.Instance));
     }
 
     private double _scrollBeforeRefresh;
@@ -121,8 +174,9 @@ public partial class MainWindow : Window, IUiServices
 
     private void SaveBounds(Services.LibraryData data)
     {
-        // In fullscreen the window covers the monitor; remember the size it had before.
-        var bounds = _vm.IsFullscreen ? _boundsBeforeFullscreen
+        // Fullscreen and the mini player change the window; remember the size it had before.
+        if (_vm.IsMini) RememberMini(data);
+        var bounds = _vm.IsFullscreen ? _boundsBeforeFullscreen : _vm.IsMini ? _boundsBeforeMini
             : WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
         if (bounds.IsEmpty) return;
         data.WindowLeft = bounds.Left;
@@ -130,26 +184,28 @@ public partial class MainWindow : Window, IUiServices
         data.WindowWidth = bounds.Width;
         data.WindowHeight = bounds.Height;
         data.WindowMaximized = WindowState == WindowState.Maximized && !_vm.IsFullscreen
-            || _vm.IsFullscreen && _stateBeforeFullscreen == WindowState.Maximized;
+            || _vm.IsFullscreen && _stateBeforeFullscreen == WindowState.Maximized
+            || _vm.IsMini && _stateBeforeMini == WindowState.Maximized;
     }
 
     // ---- Layout ----
 
     private void OnViewModelChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainViewModel.IsPanelOpen) or nameof(MainViewModel.IsPanelWide) or nameof(MainViewModel.IsFullscreen))
+        if (e.PropertyName is nameof(MainViewModel.IsPanelOpen) or nameof(MainViewModel.IsPanelWide) or nameof(MainViewModel.IsFullscreen) or nameof(MainViewModel.IsMini))
             UpdateColumns();
     }
 
     private void UpdateColumns()
     {
         var fullscreen = _vm.IsFullscreen;
-        var open = _vm.IsPanelOpen && !fullscreen;
+        var bare = fullscreen || _vm.IsMini; // just the video
+        var open = _vm.IsPanelOpen && !bare;
 
-        TitleRow.Height = new GridLength(fullscreen ? 0 : 36);
-        TitleBar.Visibility = fullscreen ? Visibility.Collapsed : Visibility.Visible;
-        RailCol.Width = new GridLength(fullscreen ? 0 : RailWidth);
-        RailPanel.Visibility = fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        TitleRow.Height = new GridLength(bare ? 0 : 36);
+        TitleBar.Visibility = bare ? Visibility.Collapsed : Visibility.Visible;
+        RailCol.Width = new GridLength(bare ? 0 : RailWidth);
+        RailPanel.Visibility = bare ? Visibility.Collapsed : Visibility.Visible;
         LibraryPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         Splitter.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
 
@@ -161,6 +217,14 @@ public partial class MainWindow : Window, IUiServices
         FullscreenButton.ToolTip = fullscreen ? "Exit fullscreen (Esc)" : "Fullscreen (F)";
     }
 
+    private void UpdateCards()
+    {
+        var cards = _vm.Panel.ShowsCards;
+        PanelList.ItemsPanel = (ItemsPanelTemplate)FindResource(cards ? "CardsPanel" : "RowsPanel");
+        PanelList.ItemContainerStyle = (Style)FindResource(cards ? "CardContainer" : "RowContainer");
+        PanelList.ItemTemplateSelector = cards ? (DataTemplateSelector)FindResource("Cards") : null;
+    }
+
     private void OnSplitterDragged(object sender, DragCompletedEventArgs e)
     {
         if (!_vm.IsPanelWide) _vm.Store.Data.PanelWidth = PanelCol.ActualWidth;
@@ -168,6 +232,7 @@ public partial class MainWindow : Window, IUiServices
 
     private void ToggleFullscreen()
     {
+        if (_vm.IsMini) ToggleMini();
         var hwnd = new WindowInteropHelper(this).Handle;
         if (!_vm.IsFullscreen)
         {
@@ -207,6 +272,96 @@ public partial class MainWindow : Window, IUiServices
         }
         ShowControls();
     }
+
+    // ---- Mini player ----
+
+    private Rect _boundsBeforeMini = Rect.Empty;
+    private WindowState _stateBeforeMini;
+    private Point? _miniPress;
+
+    private void ToggleMini()
+    {
+        if (_vm.IsFullscreen) ToggleFullscreen();
+        var data = _vm.Store.Data;
+        if (!_vm.IsMini)
+        {
+            _stateBeforeMini = WindowState;
+            _boundsBeforeMini = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+            _vm.IsMini = true;
+            WindowState = WindowState.Normal;
+            MinWidth = 300;
+            MinHeight = 170;
+            uint w = 0, h = 0;
+            var shape = _vm.Player.HasVideo && _vm.Player.Player.Size(0, ref w, ref h) && h > 0 ? Math.Clamp(w / (double)h, 1.2, 2.4) : 16 / 9.0;
+            Width = data.MiniWidth >= MinWidth ? data.MiniWidth : 420;
+            Height = Math.Max(MinHeight, (Width - 2 * MiniEdge) / shape + 2 * MiniEdge);
+            // Bottom right by default; the last place if it is still on a screen.
+            var work = SystemParameters.WorkArea;
+            var screen = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop, SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+            var known = data.MiniWidth > 0 && screen.Contains(new Rect(data.MiniLeft, data.MiniTop, Width, Height));
+            Left = known ? data.MiniLeft : work.Right - Width - 20;
+            Top = known ? data.MiniTop : work.Bottom - Height - 20;
+            Topmost = true;
+        }
+        else
+        {
+            RememberMini(data);
+            _vm.IsMini = false;
+            Topmost = false;
+            MinWidth = 760;
+            MinHeight = 480;
+            Left = _boundsBeforeMini.Left;
+            Top = _boundsBeforeMini.Top;
+            Width = _boundsBeforeMini.Width;
+            Height = _boundsBeforeMini.Height;
+            if (_stateBeforeMini == WindowState.Maximized) WindowState = WindowState.Maximized;
+        }
+
+        // The video covers the whole window, so leave a thin edge of the window itself to resize by.
+        Body.Margin = new Thickness(_vm.IsMini ? MiniEdge : 0);
+        var rest = _vm.IsMini ? Visibility.Collapsed : Visibility.Visible;
+        SubtitlesButton.Visibility = AudioButton.Visibility = QueueButton.Visibility = FullscreenButton.Visibility = rest;
+        ControlsBar.Margin = _vm.IsMini ? new Thickness(6) : new Thickness(16, 0, 16, 16);
+        ControlsBar.Padding = _vm.IsMini ? new Thickness(10, 2, 10, 4) : new Thickness(16, 6, 16, 10);
+        MiniButton.ToolTip = _vm.IsMini ? "Back to the full window (I)" : "Mini player (I)";
+        ShowControls();
+    }
+
+    private const double MiniEdge = 4;
+
+    private void RememberMini(Services.LibraryData data)
+    {
+        data.MiniLeft = Left;
+        data.MiniTop = Top;
+        data.MiniWidth = Width;
+        data.MiniHeight = Height;
+    }
+
+    /// <summary>The mini player has no title bar: dragging the video moves the window.</summary>
+    private bool DragMini(MouseEventArgs e)
+    {
+        if (_miniPress is not { } from || e.LeftButton != MouseButtonState.Pressed) return false;
+        var to = e.GetPosition(Overlay);
+        if (Math.Abs(to.X - from.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(to.Y - from.Y) < SystemParameters.MinimumVerticalDragDistance) return false;
+        _miniPress = null;
+        const int WM_NCLBUTTONDOWN = 0xA1, HTCAPTION = 2;
+        ReleaseCapture();
+        SendMessage(new WindowInteropHelper(this).Handle, WM_NCLBUTTONDOWN, HTCAPTION, IntPtr.Zero);
+        return true;
+    }
+
+    private void OnOverlayRelease(object sender, MouseButtonEventArgs e)
+    {
+        if (_miniPress is null) return;
+        _miniPress = null;
+        if (_vm.Player.HasVideo) _singleClick.Start();
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
 
     private Rect _boundsBeforeFullscreen = Rect.Empty;
 
@@ -270,14 +425,21 @@ public partial class MainWindow : Window, IUiServices
         {
             case nameof(PlayerViewModel.Position):
                 SyncSeekBar();
+                if (TaskbarItemInfo != null) TaskbarItemInfo.ProgressValue = Math.Clamp(p.Position, 0, 1);
+                break;
+            case nameof(PlayerViewModel.IsEnded):
+                UpdateTaskbar();
                 break;
             case nameof(PlayerViewModel.IsPlaying):
+                UpdateTaskbar();
+                if (p.IsPlaying) HideWord();
                 PlayIcon.Data = (Geometry)FindResource(p.IsPlaying ? "I.Pause" : "I.Play");
                 PlayButton.ToolTip = p.IsPlaying ? "Pause (Space)" : "Play (Space)";
                 ShowControls();
                 break;
             case nameof(PlayerViewModel.Title):
             case nameof(PlayerViewModel.HasMedia):
+                UpdateTaskbar();
                 WindowTitle.Text = p.HasMedia && p.Title.Length > 0 ? p.Title : AppName;
                 Title = p.HasMedia && p.Title.Length > 0 ? $"{p.Title} - {AppName}" : AppName;
                 break;
@@ -285,6 +447,12 @@ public partial class MainWindow : Window, IUiServices
             case nameof(PlayerViewModel.IsMuted):
                 VolumeIcon.Data = (Geometry)FindResource(p.IsMuted || p.Volume == 0 ? "I.Mute" : p.Volume < 50 ? "I.VolumeLow" : "I.Volume");
                 MuteButton.ToolTip = p.IsMuted ? "Unmute (M)" : "Mute (M)";
+                break;
+            case nameof(PlayerViewModel.MainSubtitleText):
+                if (p.MainSubtitleText.Length > 0) ShowMainSubtitle(p.MainSubtitleText);
+                break;
+            case nameof(PlayerViewModel.CurrentPath):
+                HideWord();
                 break;
             case nameof(PlayerViewModel.BlurTranslation):
                 UpdateTranslationBlur();
@@ -299,7 +467,10 @@ public partial class MainWindow : Window, IUiServices
 
     // ---- Auto-hiding controls ----
 
-    private void OnOverlayMouseMove(object sender, MouseEventArgs e) => ShowControls();
+    private void OnOverlayMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!DragMini(e)) ShowControls();
+    }
 
     private void ShowControls()
     {
@@ -307,6 +478,7 @@ public partial class MainWindow : Window, IUiServices
         if (!_controlsVisible)
         {
             _controlsVisible = true;
+            PlaceSubtitle();
             ControlsBar.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(150)));
             Overlay.Cursor = null;
         }
@@ -323,6 +495,8 @@ public partial class MainWindow : Window, IUiServices
             return;
         }
         _controlsVisible = false;
+        HideSeekPreview();
+        PlaceSubtitle();
         ControlsBar.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(300)));
         Overlay.Cursor = Cursors.None;
     }
@@ -330,6 +504,11 @@ public partial class MainWindow : Window, IUiServices
     private void OnOverlayClick(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is DependencyObject d && (IsInside(d, ControlsBar) || IsInside(d, QueuePanel))) return;
+        if (_vm.IsMini && e.ClickCount == 1)
+        {
+            _miniPress = e.GetPosition(Overlay); // a click or the start of a drag: decided on release
+            return;
+        }
         if (!_vm.Player.HasVideo) return;
 
         if (e.ClickCount == 2)
@@ -430,6 +609,73 @@ public partial class MainWindow : Window, IUiServices
         }
     }
 
+    // ---- Timeline preview ----
+
+    private double _previewAt = -1;
+    private bool _previewBusy;
+
+    private void OnSeekHover(object sender, MouseEventArgs e)
+    {
+        var p = _vm.Player;
+        if (!p.HasMedia || p.Player.Length <= 0 || SeekBar.Template.FindName("PART_Track", SeekBar) is not Track track) return;
+        ShowSeekPreview(Math.Clamp(track.ValueFromPoint(e.GetPosition(track)), 0, 1), e.GetPosition(Overlay).X);
+    }
+
+    private void ShowSeekPreview(double at, double x)
+    {
+        var p = _vm.Player;
+        SeekPreviewTime.Text = p.FormatAt(at);
+        var withFrame = p.Kind == Services.MediaKind.Video && _vm.Store.Data.SeekPreviews && System.IO.File.Exists(p.CurrentPath);
+        if (!withFrame || SeekPreviewImage.Tag as string != p.CurrentPath)
+        {
+            // Never show a frame of the previous video.
+            SeekPreviewImage.Source = null;
+            SeekPreviewImage.Tag = p.CurrentPath;
+        }
+        SeekPreviewFrame.Visibility = withFrame ? Visibility.Visible : Visibility.Collapsed;
+        if (SeekPreviewImage.Source is null)
+        {
+            SeekPreviewFrame.Width = _vm.Frames.MaxWidth * 0.8;
+            SeekPreviewFrame.Height = _vm.Frames.MaxHeight * 0.8;
+        }
+        SeekPreview.Visibility = Visibility.Visible;
+        SeekPreview.Margin = new Thickness(); // DesiredSize includes the margin
+        SeekPreview.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var left = Math.Clamp(x - SeekPreview.DesiredSize.Width / 2, 8, Math.Max(8, Overlay.ActualWidth - SeekPreview.DesiredSize.Width - 8));
+        SeekPreview.Margin = new Thickness(left, 0, 0, ControlsBar.ActualHeight + ControlsBar.Margin.Bottom + 8);
+        _previewAt = at;
+        if (withFrame) _ = LoadPreviewAsync();
+    }
+
+    /// <summary>One frame at a time: while one is being decoded the pointer moves on, and only its last spot is fetched next.</summary>
+    private async System.Threading.Tasks.Task LoadPreviewAsync()
+    {
+        if (_previewBusy) return;
+        _previewBusy = true;
+        try
+        {
+            for (double done = -1; _previewAt >= 0 && _previewAt != done;)
+            {
+                done = _previewAt;
+                if (_vm.Player.CurrentPath is not { } path) return;
+                var frame = await _vm.Frames.GetAsync(path, done);
+                if (frame is null || _previewAt < 0 || path != _vm.Player.CurrentPath) continue;
+                SeekPreviewFrame.Width = frame.PixelWidth * 0.8;
+                SeekPreviewFrame.Height = frame.PixelHeight * 0.8;
+                SeekPreviewImage.Source = frame;
+            }
+        }
+        finally { _previewBusy = false; }
+    }
+
+    private void OnSeekHoverEnd(object sender, MouseEventArgs e) => HideSeekPreview();
+
+    private void HideSeekPreview()
+    {
+        _previewAt = -1;
+        SeekPreview.Visibility = Visibility.Collapsed;
+    }
+
     private static void ScrubTo(Slider slider, MouseEventArgs e)
     {
         if (slider.Template.FindName("PART_Track", slider) is not Track track) return;
@@ -475,6 +721,7 @@ public partial class MainWindow : Window, IUiServices
     /// <summary>On a narrow video area, drop the title and volume slider so the transport stays centred and nothing clips.</summary>
     private void OnControlsSizeChanged(object sender, SizeChangedEventArgs e)
     {
+        PlaceSubtitle();
         var width = e.NewSize.Width;
         var compact = width < 700;
         ControlsTitle.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
@@ -561,6 +808,7 @@ public partial class MainWindow : Window, IUiServices
             case Key.O when ctrl: _vm.OpenFiles(); break;
             case Key.N when ctrl: _vm.OpenNetworkStream(); break;
             case Key.B when ctrl: _vm.IsPanelOpen = !_vm.IsPanelOpen; break;
+            case Key.OemComma when ctrl: ShowSettings(); break;
             case Key.F when ctrl:
                 _vm.IsPanelOpen = true;
                 _vm.Panel.IsSearchOpen = true;
@@ -573,8 +821,12 @@ public partial class MainWindow : Window, IUiServices
             case Key.F11: ToggleFullscreen(); break;
             case Key.Escape when ShortcutsLayer.IsVisible: ToggleShortcuts(); break;
             case Key.F1: ToggleShortcuts(); break;
+            case Key.Escape when WordCard.IsVisible: HideWord(); break;
             case Key.Escape when _vm.IsFullscreen: ToggleFullscreen(); break;
+            case Key.Escape when _vm.IsMini: ToggleMini(); break;
             case Key.Escape when _vm.Panel.IsSearchOpen: _vm.Panel.ToggleSearchCommand.Execute(null); break;
+            // With Windows' media controls attached these arrive through them, in the background too.
+            case Key.MediaPlayPause or Key.MediaNextTrack or Key.MediaPreviousTrack or Key.MediaStop when _mediaControls != null: handled = false; break;
             case Key.MediaPlayPause: p.TogglePlay(); break;
             case Key.MediaNextTrack: p.Next(); break;
             case Key.MediaPreviousTrack: p.Previous(); break;
@@ -593,6 +845,7 @@ public partial class MainWindow : Window, IUiServices
                 case Key.Up when !inList: p.ChangeVolume(5); break;
                 case Key.Down when !inList: p.ChangeVolume(-5); break;
                 case Key.F: ToggleFullscreen(); break;
+                case Key.I: ToggleMini(); break;
                 case Key.M: p.IsMuted = !p.IsMuted; break;
                 case Key.N: p.Next(); break;
                 case Key.P: p.Previous(); break;
@@ -610,6 +863,7 @@ public partial class MainWindow : Window, IUiServices
                 case Key.A: p.PreviousLine(); break;
                 case Key.D: p.NextLine(); break;
                 case Key.E: p.AutoPause = !p.AutoPause; break;
+                case Key.W: p.ClickableSubtitles = !p.ClickableSubtitles; break;
                 case Key.B: p.CycleAudioTracks(); break;
                 case Key.Q: _vm.IsQueueOpen = !_vm.IsQueueOpen; break;
                 case Key.G: p.NudgeSubtitleDelay(-PlayerViewModel.DelayStepMs); break;
@@ -669,8 +923,104 @@ public partial class MainWindow : Window, IUiServices
         // Sized like libVLC's own subtitles, which scale with the video.
         TranslationText.FontSize = Math.Clamp(e.NewSize.Height * 0.042, 15, 44);
         TranslationText.MaxWidth = Math.Max(200, e.NewSize.Width * 0.8);
+        MainSubtitle.FontSize = Math.Clamp(e.NewSize.Height * 0.046, 16, 48);
+        MainSubtitle.MaxWidth = TranslationText.MaxWidth;
         _vm.Player.SetViewSize(e.NewSize.Width, e.NewSize.Height);
     }
+
+    // ---- Clickable subtitle words ----
+
+    private Services.SavedWord? _word;
+    private int _wordRequest;
+
+    private void ShowMainSubtitle(string text)
+    {
+        MainSubtitle.Inlines.Clear();
+        foreach (var (part, isWord) in Services.SubtitleWords.Split(text))
+        {
+            if (!isWord) { MainSubtitle.Inlines.Add(new System.Windows.Documents.Run(part)); continue; }
+            // Links rather than plain text: screen readers can reach them, and a click on one never reaches the video.
+            var link = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run(part)) { TextDecorations = null, Foreground = MainSubtitle.Foreground, Focusable = false };
+            link.MouseEnter += (_, _) => link.Foreground = (Brush)FindResource("AccentBrush");
+            link.MouseLeave += (_, _) => link.Foreground = MainSubtitle.Foreground;
+            link.Click += (_, _) => _ = TranslateWordAsync(part, text);
+            MainSubtitle.Inlines.Add(link);
+        }
+        System.Windows.Automation.AutomationProperties.SetName(MainSubtitle, text);
+    }
+
+    private async System.Threading.Tasks.Task TranslateWordAsync(string word, string sentence)
+    {
+        var p = _vm.Player;
+        if (p.IsPlaying) p.TogglePlay();
+        var request = ++_wordRequest;
+        _word = null;
+        WordText.Text = word;
+        WordTranslation.Text = "…";
+        WordSentence.Text = "";
+        WordSentence.Visibility = Visibility.Collapsed;
+        WordSave.IsEnabled = false;
+        WordSave.Content = "Save word";
+        WordCard.Visibility = Visibility.Visible;
+
+        if (p.MainSubtitleLanguage is not { } from)
+        {
+            WordTranslation.Text = "Which language is this? Put its code in the subtitle's name, e.g. film.it.srt.";
+            return;
+        }
+        var to = _vm.TranslateTo(from);
+        var saved = new Services.SavedWord
+        {
+            Word = word, Sentence = sentence.Replace('\n', ' '), Language = from, TranslatedTo = to, MediaPath = p.CurrentPath ?? "", MediaTitle = p.Title,
+            TimeMs = Math.Max(0, p.Player.Time - 1500), Added = DateTime.Now,
+            // The film's own translation is better than a machine's.
+            SentenceTranslation = p.SecondSubtitleLanguage == to && p.SecondSubtitleText.Length > 0 ? p.SecondSubtitleText.Replace('\n', ' ') : null,
+        };
+        try
+        {
+            var words = await _vm.Translator.TranslateAsync(word, from, to);
+            if (request != _wordRequest) return;
+            saved.Translation = string.Join(", ", words);
+            WordTranslation.Text = words.Count > 0 ? saved.Translation : "No translation found.";
+            WordSave.IsEnabled = words.Count > 0;
+            _word = saved;
+            if (_vm.Words.Find(word, from) != null) WordSave.Content = "Save again";
+            saved.SentenceTranslation ??= (await _vm.Translator.TranslateAsync(sentence, from, to, 1)).FirstOrDefault();
+            if (request != _wordRequest || saved.SentenceTranslation is null) return;
+            WordSentence.Text = saved.SentenceTranslation;
+            WordSentence.Visibility = Visibility.Visible;
+        }
+        catch (Services.TranslationException e)
+        {
+            if (request == _wordRequest && _word is null) WordTranslation.Text = e.Message;
+        }
+    }
+
+    private void OnSaveWord(object sender, RoutedEventArgs e)
+    {
+        if (_word is null) return;
+        _vm.SaveWord(_word);
+        WordSave.IsEnabled = false;
+        WordSave.Content = "Saved";
+    }
+
+    private void OnCloseWord(object sender, RoutedEventArgs e)
+    {
+        HideWord();
+        if (!_vm.Player.IsPlaying && _vm.Player.HasMedia) _vm.Player.TogglePlay();
+    }
+
+    private void HideWord()
+    {
+        _wordRequest++;
+        WordCard.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnWordCardClick(object sender, MouseButtonEventArgs e) => e.Handled = true;
+
+    /// <summary>Above the controls while they show, near the edge of the video otherwise.</summary>
+    private void PlaceSubtitle() =>
+        SubtitleStack.Margin = new Thickness(48, 0, 48, _controlsVisible && ControlsBar.IsVisible ? ControlsBar.ActualHeight + ControlsBar.Margin.Bottom + 14 : 28);
 
     // ---- Second subtitle ----
 
@@ -787,6 +1137,50 @@ public partial class MainWindow : Window, IUiServices
         else if (y > QueueList.ActualHeight - 28) sv.ScrollToVerticalOffset(sv.VerticalOffset + 12);
     }
 
+    // ---- Media keys and taskbar ----
+
+    private Services.MediaControls? _mediaControls;
+    private System.Windows.Shell.ThumbButtonInfo? _taskbarPlay;
+
+    /// <summary>Previous / play / next on the taskbar thumbnail, and playback progress on the taskbar button.</summary>
+    private void SetUpTaskbarButtons()
+    {
+        System.Windows.Shell.ThumbButtonInfo Button(string icon, string text, Action click)
+        {
+            var button = new System.Windows.Shell.ThumbButtonInfo { Description = text, ImageSource = TaskbarIcon(icon) };
+            button.Click += (_, _) => click();
+            return button;
+        }
+        var p = _vm.Player;
+        _taskbarPlay = Button("I.Play", "Play", p.TogglePlay);
+        TaskbarItemInfo = new System.Windows.Shell.TaskbarItemInfo
+        {
+            ThumbButtonInfos = { Button("I.Prev", "Previous", p.Previous), _taskbarPlay, Button("I.Next", "Next", p.Next) },
+        };
+        UpdateTaskbar();
+    }
+
+    private void UpdateTaskbar()
+    {
+        if (TaskbarItemInfo is null || _taskbarPlay is null) return;
+        var p = _vm.Player;
+        _taskbarPlay.ImageSource = TaskbarIcon(p.IsPlaying ? "I.Pause" : "I.Play");
+        _taskbarPlay.Description = p.IsPlaying ? "Pause" : "Play";
+        TaskbarItemInfo.ProgressState = !p.HasMedia || p.IsEnded || p.Kind == Services.MediaKind.Stream ? System.Windows.Shell.TaskbarItemProgressState.None
+            : p.IsPlaying ? System.Windows.Shell.TaskbarItemProgressState.Normal : System.Windows.Shell.TaskbarItemProgressState.Paused;
+    }
+
+    private ImageSource TaskbarIcon(string key)
+    {
+        // Drawn on a transparent 24-unit square so every icon keeps the same size.
+        var group = new DrawingGroup();
+        group.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(new Rect(0, 0, 24, 24))));
+        group.Children.Add(new GeometryDrawing(Brushes.White, null, (Geometry)FindResource(key)));
+        var image = new DrawingImage(group);
+        image.Freeze();
+        return image;
+    }
+
     // ---- Caption buttons ----
 
     private void OnMinimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -853,6 +1247,7 @@ public partial class MainWindow : Window, IUiServices
         new("M", "Mute"),
         new("F  /  F11", "Fullscreen"),
         new("Double-click", "Fullscreen"),
+        new("I", "Mini player, always on top"),
         new("Esc", "Leave fullscreen / close"),
         new("N  /  P", "Next / previous"),
         new("S", "Stop"),
@@ -864,6 +1259,7 @@ public partial class MainWindow : Window, IUiServices
         new("R", "Replay the current line"),
         new("A  /  D", "Previous / next subtitle line"),
         new("E", "Pause after each line"),
+        new("W", "Click subtitle words to translate them"),
         new("Shift + A", "Aspect ratio"),
         new("Shift + C", "Crop / fill window"),
         new("Right-click video", "Picture options"),
@@ -876,6 +1272,7 @@ public partial class MainWindow : Window, IUiServices
         new("Ctrl + B", "Show / hide library"),
         new("Q", "Show / hide the queue"),
         new("Ctrl + F", "Search the library page"),
+        new("Ctrl + ,", "Settings"),
         new("Alt + \u2190  \u2192", "Library back / forward"),
         new("Backspace", "Library back"),
         new("F1  /  ?", "This list"),
@@ -904,7 +1301,7 @@ public partial class MainWindow : Window, IUiServices
     {
         base.OnDeactivated(e);
         // Only cover the taskbar while the video is the window in use; Alt+Tab must still work normally.
-        if (Topmost && !IsOverlayActive()) Topmost = false;
+        if (Topmost && !_vm.IsMini && !IsOverlayActive()) Topmost = false;
     }
 
     private bool IsOverlayActive() => GetWindow(Overlay) is { } w && w != this && w.IsActive;
@@ -943,6 +1340,12 @@ public partial class MainWindow : Window, IUiServices
         return dialog.ShowDialog(this) == true ? dialog.FileNames : Array.Empty<string>();
     }
 
+    public string? PickSaveFile(string filter, string name)
+    {
+        var dialog = new Microsoft.Win32.SaveFileDialog { Filter = filter, FileName = name };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
     public string? Prompt(string title, string hint, string initial, string okText) =>
         InputDialog.Prompt(this, title, hint, initial, okText);
 
@@ -954,6 +1357,12 @@ public partial class MainWindow : Window, IUiServices
         // Fullscreen hides the title bar the dialog would centre under; leave fullscreen first.
         if (_vm.IsFullscreen) ToggleFullscreen();
         new SubtitleSearchWindow(this, _vm.Subtitles, _vm.Player, _vm.Store, videoPath).ShowDialog();
+    }
+
+    public void ShowSettings()
+    {
+        if (_vm.IsFullscreen) ToggleFullscreen();
+        new SettingsWindow(this, _vm).ShowDialog();
     }
 
     private sealed class Win32Owner : System.Windows.Forms.IWin32Window
@@ -969,6 +1378,8 @@ public partial class MainWindow : Window, IUiServices
         base.OnSourceInitialized(e);
         var hwnd = new WindowInteropHelper(this).Handle;
         HwndSource.FromHwnd(hwnd)?.AddHook(WndProc);
+        _mediaControls = Services.MediaControls.Attach(hwnd, _vm.Player, Dispatcher);
+        SetUpTaskbarButtons();
 
         int dark = 1;
         DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, ref dark, sizeof(int));

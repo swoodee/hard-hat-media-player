@@ -34,8 +34,27 @@ public sealed partial class PlayerViewModel
     /// <summary>Pause at the end of every subtitle line.</summary>
     [ObservableProperty] private bool _autoPause;
 
+    /// <summary>Draw the main subtitle here instead of in libVLC, so its words can be clicked.</summary>
+    [ObservableProperty] private bool _clickableSubtitles;
+
+    /// <summary>The main subtitle's line while it is drawn here; "" between lines and when libVLC draws it.</summary>
+    [ObservableProperty] private string _mainSubtitleText = "";
+
+    /// <summary>The track taken over from libVLC while <see cref="ClickableSubtitles"/> shows its file.</summary>
+    private int? _hiddenSpu;
+    private int MainSpu => _hiddenSpu ?? Player.Spu;
+    private string? _mainFile;
+    private List<SubtitleCue> _mainCues = new();
+    private DateTime _filesChecked;
+    private IReadOnlyList<string> _files = Array.Empty<string>();
+
+    /// <summary>The main line's language ("it"), from the file's name.</summary>
+    public string? MainSubtitleLanguage => _mainFile is null ? null : SubtitleFile.LanguageOf(_mainFile) ?? MainLanguage();
+    public string? SecondSubtitleLanguage => SecondSubtitleFile is null ? null : SubtitleFile.LanguageOf(SecondSubtitleFile);
+
     private void InitLearning()
     {
+        ClickableSubtitles = _store.Data.ClickableSubtitles;
         // Runs from the constructor, before the window listens for on-screen messages.
         BlurTranslation = _store.Data.BlurTranslation;
         _learnTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(80), DispatcherPriority.Normal, (_, _) => LearnTick(), _ui);
@@ -50,13 +69,18 @@ public sealed partial class PlayerViewModel
         _lineFile = null;
         _lineCues = new List<SubtitleCue>();
         _insideLine = _pausedAfterLine = -1;
+        _hiddenSpu = null;
+        _mainFile = null;
+        _mainCues = new List<SubtitleCue>();
+        MainSubtitleText = "";
+        _filesChecked = default;
         UpdateLearnTimer();
     }
 
     private void UpdateLearnTimer()
     {
         if (_learnTimer is null) return;
-        if (HasMedia && (_secondCues.Count > 0 || AutoPause)) _learnTimer.Start();
+        if (HasMedia && (_secondCues.Count > 0 || AutoPause || ClickableSubtitles)) _learnTimer.Start();
         else _learnTimer.Stop();
     }
 
@@ -66,8 +90,14 @@ public sealed partial class PlayerViewModel
     private void LearnTick()
     {
         if (!HasMedia || _disposed) return;
-        if (IsEnded) { SecondSubtitleText = ""; return; }
+        if (IsEnded) { SecondSubtitleText = MainSubtitleText = ""; return; }
         var t = CueTime;
+
+        if (ClickableSubtitles && TakeOverMainSubtitle())
+        {
+            var i = SubtitleFile.IndexAt(_mainCues, t);
+            MainSubtitleText = i >= 0 ? _mainCues[i].Text : "";
+        }
 
         if (_secondCues.Count > 0)
         {
@@ -88,6 +118,73 @@ public sealed partial class PlayerViewModel
             }
             _insideLine = SubtitleFile.IndexAt(lines, t);
         }
+    }
+
+    // ---- Clickable main subtitle ----
+
+    /// <summary>
+    /// Finds the file behind the chosen subtitle track and hides libVLC's own drawing of it. False when the track is
+    /// off or built into the video: then libVLC keeps drawing it.
+    /// </summary>
+    private bool TakeOverMainSubtitle()
+    {
+        if (Player.Spu != -1) _hiddenSpu = null; // (re)chosen since the last tick
+        var track = MainSpu;
+        var file = track == -1 ? null : MainSubtitleFile();
+        if (file is null) { ReleaseMainSubtitle(); return false; }
+        if (file != _mainFile)
+        {
+            _mainFile = file;
+            _mainCues = SubtitleFile.Load(file);
+        }
+        if (_mainCues.Count == 0) { ReleaseMainSubtitle(); return false; }
+        if (_hiddenSpu is null)
+        {
+            _hiddenSpu = track;
+            Player.SetSpu(-1);
+        }
+        return true;
+    }
+
+    private void ReleaseMainSubtitle()
+    {
+        MainSubtitleText = "";
+        _mainFile = null;
+        if (_hiddenSpu is not { } track) return;
+        _hiddenSpu = null;
+        Player.SetSpu(track);
+    }
+
+    /// <summary>Only a file that surely belongs to the track: same language, or the only one there is.</summary>
+    private string? MainSubtitleFile()
+    {
+        var files = Files();
+        var lang = MainLanguage();
+        if (lang != null && files.FirstOrDefault(f => SubtitleFile.LanguageOf(f) == lang) is { } same) return same;
+        return files.Count == 1 && (lang is null || SubtitleFile.LanguageOf(files[0]) is null) ? files[0] : null;
+    }
+
+    private string? MainLanguage() =>
+        MainSpu == -1 ? null : LanguageOf(TrackType.Text, MainSpu, SubtitleTracks.FirstOrDefault(t => t.Id == MainSpu).Name);
+
+    /// <summary>The video's subtitle files; the folder is read again every few seconds, not on every tick.</summary>
+    private IReadOnlyList<string> Files()
+    {
+        if ((DateTime.Now - _filesChecked).TotalSeconds < 4) return _files;
+        _filesChecked = DateTime.Now;
+        return _files = SecondSubtitleCandidates;
+    }
+
+    partial void OnClickableSubtitlesChanged(bool value)
+    {
+        _store.Data.ClickableSubtitles = value;
+        _filesChecked = default;
+        if (!value) ReleaseMainSubtitle();
+        UpdateLearnTimer();
+        if (!value) { ShowOsd("Click words to translate: off", "W", "Subtitles"); return; }
+        var works = !HasMedia || MainSpu != -1 && MainSubtitleFile() != null;
+        ShowOsd(works ? "Click a word in the subtitle to translate it" : "Clickable words need a subtitle file",
+            works ? "W turns it off" : "Next to the video, e.g. film.it.srt \u2013 not built into it", "Subtitles");
     }
 
     // ---- Second subtitle ----
@@ -162,8 +259,8 @@ public sealed partial class PlayerViewModel
     /// </summary>
     private List<SubtitleCue> LineCues()
     {
-        var files = SecondSubtitleCandidates;
-        var mainLang = Player.Spu == -1 ? null : LanguageOf(TrackType.Text, Player.Spu, SubtitleTracks.FirstOrDefault(t => t.Id == Player.Spu).Name);
+        var files = Files();
+        var mainLang = MainLanguage();
         var file = files.FirstOrDefault(f => mainLang != null && SubtitleFile.LanguageOf(f) == mainLang && f != SecondSubtitleFile)
             ?? SecondSubtitleFile
             ?? files.FirstOrDefault();

@@ -9,7 +9,7 @@ namespace HardHatMediaPlayer.ViewModels;
 // The pages shown in the library panel. Each method builds a fresh page from the current library state.
 public sealed partial class MainViewModel
 {
-    private const int HomeSectionSize = 3;
+    private const int HomeSectionSize = 4;
 
     // ---- Home ----
 
@@ -54,7 +54,7 @@ public sealed partial class MainViewModel
             rows.Add(ActionRow("Open network stream…", "Network", OpenNetworkStream));
         }
 
-        return new PanelPage { Id = "root:home", Title = "Home", RailKey = "home", Rows = rows, CanSort = false };
+        return new PanelPage { Id = "root:home", Title = "Home", RailKey = "home", Rows = rows, CanSort = false, HasCards = true };
     }
 
     private IEnumerable<HistoryEntry> ContinueWatching() =>
@@ -71,7 +71,7 @@ public sealed partial class MainViewModel
 
     private PanelPage ContinueWatchingPage() => new()
     {
-        Title = "Continue Watching", RailKey = "home",
+        Title = "Continue Watching", RailKey = "home", HasCards = true,
         Rows = ContinueWatching().Select(ContinueWatchingRow).ToList<PanelRow>(),
         EmptyText = "Videos you stop part-way through show up here.",
     };
@@ -85,7 +85,7 @@ public sealed partial class MainViewModel
 
     private PanelPage FrequentFoldersPage() => new()
     {
-        Title = "Frequently Visited Folders", RailKey = "home",
+        Title = "Frequently Visited Folders", RailKey = "home", HasCards = true,
         Rows = FrequentFolders().Select(d => (PanelRow)FrequentFolderRow(d)).ToList(),
     };
 
@@ -131,7 +131,7 @@ public sealed partial class MainViewModel
             new MenuAction("Remove from library", () => RemoveRoot(Store.Data.VideoFolders, d)))));
         return new PanelPage
         {
-            Id = "root:videos", Title = "Videos", RailKey = "videos", Rows = rows,
+            Id = "root:videos", Title = "Videos", RailKey = "videos", Rows = rows, HasCards = true,
             EmptyText = "Add a folder to start your video library.",
         };
     }
@@ -151,7 +151,7 @@ public sealed partial class MainViewModel
 
         return new PanelPage
         {
-            Title = title, RailKey = rail, Rows = rows,
+            Title = title, RailKey = rail, Rows = rows, HasCards = rail == "videos",
             EmptyText = "No media in this folder.",
             Menu = () => CollectionMenu(() => MediaScanner.Expand(new[] { dir }), title, () => FolderPage(dir))
                 .Append(MenuAction.Separator)
@@ -167,6 +167,8 @@ public sealed partial class MainViewModel
         {
             Label = name,
             Icon = Ico("Folder"),
+            IsFolder = true,
+            LoadPoster = () => Posters.GetAsync(dir, isFolder: true),
             DragPaths = () => MediaScanner.Expand(new[] { dir }),
             Invoke = () =>
             {
@@ -219,7 +221,7 @@ public sealed partial class MainViewModel
             : files.OrderBy(SongTitle, NaturalComparer.Instance))
         .ToList();
 
-    private string SongTitle(string path) => Store.MetaFor(path)?.Title ?? MediaScanner.DisplayName(path);
+    private string SongTitle(string path) => Store.MetaFor(path)?.Title ?? Store.DisplayName(path);
 
     private string? MusicEmptyText => _scanningMusic
         ? "Scanning your music…"
@@ -486,11 +488,13 @@ public sealed partial class MainViewModel
         return new ItemRow
         {
             // Streams have no tags on disk; use the title libVLC reported while playing.
-            Label = meta?.Title ?? (kind == MediaKind.Stream && history?.Title is { Length: > 0 } t ? t : MediaScanner.DisplayName(path)),
+            Label = meta?.Title ?? (kind == MediaKind.Stream && history?.Title is { Length: > 0 } t ? t : Store.DisplayName(path)),
             Icon = Ico(kind switch { MediaKind.Audio => "Note", MediaKind.Stream => "Globe", _ => "Film" }),
             Thumbnail = thumb != null && File.Exists(thumb) ? thumb : null,
             Detail = detail ?? (duration > 0 ? PlayerViewModel.Format(duration) : null),
             MediaPath = path,
+            Watched = kind == MediaKind.Video && history is { DurationMs: > 0 } w ? Math.Clamp(w.PositionMs / (double)w.DurationMs, 0, 1) : 0,
+            LoadPoster = kind == MediaKind.Video ? () => Posters.GetAsync(path, isFolder: false) : null,
             DragPaths = () => new[] { path },
             Invoke = play,
             Menu = () =>

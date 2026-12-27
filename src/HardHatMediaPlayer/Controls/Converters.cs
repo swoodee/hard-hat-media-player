@@ -50,3 +50,22 @@ public sealed class PathToImage : IValueConverter
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         throw new NotSupportedException();
 }
+
+/// <summary>Card pictures are 16:9; the card also has padding around them.</summary>
+public sealed class CardHeight : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is double width ? Math.Max(20, Math.Round((width - 10) * 9 / 16)) : 80.0;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>Whether there is anything to show.</summary>
+public sealed class HasValue : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) => value is string { Length: > 0 };
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}

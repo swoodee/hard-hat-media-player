@@ -19,12 +19,20 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Test
+        run: dotnet test tests/HardHatMediaPlayer.Tests --configuration Release
+
       - name: Install Inno Setup
         run: choco install innosetup --yes --no-progress
 
       - name: Build installer and portable zip
         shell: pwsh
         run: ./scripts/build-release.ps1 -Version ($env:GITHUB_REF_NAME.TrimStart('v'))
+
+      # On another time zone than the build, like most users' PCs. Nothing is published if this fails.
+      - name: Test the installer
+        shell: pwsh
+        run: ./scripts/test-installer.ps1 -TimeZone 'GTB Standard Time'
 
       - name: Publish the release
         shell: pwsh

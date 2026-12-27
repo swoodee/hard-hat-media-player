@@ -125,7 +125,11 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
     }
 
     partial void OnHasVideoChanged(bool value) => RaiseCoverState();
-    partial void OnHasMediaChanged(bool value) => RaiseCoverState();
+    partial void OnHasMediaChanged(bool value)
+    {
+        RaiseCoverState();
+        UpdateLearnTimer();
+    }
     partial void OnIsEndedChanged(bool value) => RaiseCoverState();
     partial void OnErrorChanged(string? value) => RaiseCoverState();
     partial void OnKindChanged(MediaKind value) => RaiseCoverState();
@@ -296,7 +300,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         var meta = _store.MetaFor(path);
         var history = _store.FindHistory(path);
         var title = meta?.Title
-            ?? (MediaScanner.IsStream(path) && history?.Title is { Length: > 0 } t ? t : MediaScanner.DisplayName(path));
+            ?? (MediaScanner.IsStream(path) && history?.Title is { Length: > 0 } t ? t : _store.DisplayName(path));
         var item = new QueueItem(path, title, meta?.DurationMs ?? history?.DurationMs ?? 0);
         item.Play = () => PlayAt(item);
         return item;
@@ -311,7 +315,8 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
     public bool HasQueue => Queue.Count > 0;
 
-    public void PlayList(IList<string> items, int index, string? label = null, Func<PanelPage>? source = null)
+    /// <param name="startMs">Where to start; by default the resume point.</param>
+    public void PlayList(IList<string> items, int index, string? label = null, Func<PanelPage>? source = null, long? startMs = null)
     {
         if (items.Count == 0) return;
         SaveProgress();
@@ -319,7 +324,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         _index = Math.Clamp(index, 0, Queue.Count - 1);
         SourceLabel = label;
         SourcePage = source;
-        PlayCurrent();
+        PlayCurrent(startMs);
     }
 
     /// <summary>Adds to the end of the queue. Starts playing when nothing is queued, or when the queue had already finished.</summary>
@@ -442,7 +447,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         using var media = kind == MediaKind.Stream
             ? new Media(LibVLC, new Uri(path))
             : new Media(LibVLC, path, FromType.FromPath);
-        startMs ??= kind != MediaKind.Stream && previous is { IsUnfinished: true } ? previous.PositionMs : null;
+        startMs ??= _store.Data.ResumePlayback && kind != MediaKind.Stream && previous is { IsUnfinished: true } ? previous.PositionMs : null;
         if (startMs > 0)
             media.AddOption(FormattableString.Invariant($":start-time={startMs.Value / 1000.0:0.0}"));
 
@@ -463,7 +468,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         CurrentPath = path;
         HasMedia = true;
         QueueChanged();
-        Title = meta?.Title ?? MediaScanner.DisplayName(path);
+        Title = meta?.Title ?? _store.DisplayName(path);
         Subtitle = kind switch
         {
             MediaKind.Stream => "Network stream",
@@ -662,7 +667,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         Player.SpuDescription.Select(t => (t.Id, t.Name ?? $"Track {t.Id}")).ToList();
 
     public int AudioTrack => Player.AudioTrack;
-    public int SubtitleTrack => Player.Spu;
+    public int SubtitleTrack => MainSpu;
 
     /// <summary>The user picked an audio track: switch to it and remember its language for this folder.</summary>
     public void SetAudioTrack(int id)
@@ -682,6 +687,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
     /// <summary>The user picked a subtitle track (or off): switch and remember it for this folder.</summary>
     public void SetSubtitleTrack(int id)
     {
+        _hiddenSpu = null; // in clickable mode the next tick takes the new track over
         Player.SetSpu(id);
         _tracksChosenByUser = true;
         var name = SubtitleTracks.FirstOrDefault(t => t.Id == id).Name;
@@ -814,8 +820,9 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
         if (preset?.SubtitleLanguage == Off)
         {
-            if (Player.Spu != -1)
+            if (MainSpu != -1)
             {
+                _hiddenSpu = null;
                 Player.SetSpu(-1);
                 announce.Add("Subtitles off");
             }
@@ -825,8 +832,9 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             var langs = Languages.ParseList(_store.Data.SubtitleLanguages);
             if (preset?.SubtitleLanguage is { } lang) langs.Insert(0, lang);
             var pick = PickTrack(TrackType.Text, SubtitleTracks, langs, preset?.SubtitleTrackName);
-            if (pick is { } s && s.Id != Player.Spu)
+            if (pick is { } s && s.Id != MainSpu)
             {
+                _hiddenSpu = null;
                 Player.SetSpu(s.Id);
                 announce.Add($"Subtitles: {s.Name}");
             }
@@ -949,7 +957,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         return t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t.Minutes:00}:{t.Seconds:00}" : $"{t.Minutes}:{t.Seconds:00}";
     }
 
-    private static string FolderName(string path) => Path.GetFileName(Path.GetDirectoryName(path)) ?? "";
+    private string FolderName(string path) => _store.Tidy(Path.GetFileName(Path.GetDirectoryName(path)) ?? "");
 
     public void Dispose()
     {

@@ -18,6 +18,9 @@ public static class PluginCache
     /// <summary>Command-line switch that writes the cache and exits; release builds run it so the cache ships.</summary>
     public const string GenerateSwitch = "--generate-plugin-cache";
 
+    /// <summary>Command-line switch that only checks the cache: exit code 0 when it is valid (used by scripts\test-installer.ps1).</summary>
+    public const string CheckSwitch = "--check-plugin-cache";
+
     /// <summary>libVLC options that rescan the plugins and write a new cache (if the folder is writable).</summary>
     public static readonly string[] RebuildOptions = { "--reset-plugins-cache" };
 

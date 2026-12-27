@@ -21,10 +21,17 @@ A free, open-source media player for Windows, with a clean modern interface and 
 - **Subtitles and audio buttons** in the controls: tracks, subtitle and audio delay sliders (−5 s to +5 s), the
   audio output device, and **per-folder presets**: pick a track or fix the sync once and the next episode in that
   folder starts the same way. See [Subtitles](#subtitles).
+- **Made for Windows**: media keys and headset buttons (also in the background), title and position in the Windows media
+  panel, play/pause and progress on the taskbar, one window for everything you open.
+- **Preview on the timeline**: point at it to see the frame at that moment.
+- **Mini player** (**I**): a small window that stays on top; drag it anywhere.
+- **Picture library**: videos and folders as cards, with a frame of the video, your own `poster.jpg`, or (optional) a poster
+  from TMDB. See [Pictures and names](#pictures-and-names).
 - **On-screen feedback** for every action (volume, seeking, speed, tracks…) with the matching shortcut,
   and a keyboard cheat sheet on **F1** or **?**.
 - **For language learners**: a second subtitle at the top (e.g. English over Italian), optionally blurred until you
-  point at it, plus replay / previous / next line and pause after each line. See [Learning a language](#learning-a-language-two-subtitles-at-once).
+  point at it, plus replay / previous / next line and pause after each line. Click a word to
+  translate it, save it, and export your words to Anki. See [Learning a language](#learning-a-language-two-subtitles-at-once).
 - **Online subtitles** (VLsub-style) from OpenSubtitles.com: search by file hash or by name, download, and
   optionally fetch exact matches automatically when a video has none. See [Subtitles](#subtitles).
 
@@ -65,6 +72,9 @@ You can pass files or folders on the command line, or drag them onto the window.
 | C | Blur the translation (point at it to read it) |
 | R / A / D | Replay the current subtitle line / previous line / next line |
 | E | Pause after each subtitle line |
+| W | Click subtitle words to translate them |
+| I | Mini player |
+| Ctrl+, | Settings |
 | Shift+A | Aspect ratio (default, 16:9, 4:3, 21:9, 2.35:1, 1:1) |
 | Shift+C | Crop (16:9, 4:3, 1.85:1, 2.35:1, 21:9), then Fill window |
 | Right-click the video | Picture options |
@@ -106,6 +116,17 @@ the video file can be the main subtitle but not the second one, because libVLC d
 - The second subtitle's language is remembered per folder, like the other subtitle choices. The subtitle delay
   (**G / H**) moves both subtitles.
 
+#### Click a word
+
+Press **W** (or **subtitles button → Click words to translate**), then click any word of the main subtitle. The video
+pauses and shows the translation of the word and of the whole line; **Save word** keeps both on the **Words** page, where a
+click plays the line again and **Export for Anki** makes a file for Anki's *File → Import*.
+
+- This needs a subtitle *file* next to the video, with its language in the name (`film.it.srt`).
+- Translations come from [MyMemory](https://mymemory.translated.net), a free service without an account and with a daily
+  limit. The clicked word is sent to it, and its line too unless your second subtitle already has the translation; nothing is
+  sent until you click. Its quality varies: right-click a saved word to correct it.
+
 ### Sync and presets
 
 The subtitles and audio buttons on the right of the controls each have a delay slider (−5 s to +5 s in 50 ms steps;
@@ -115,6 +136,29 @@ the tracks in the same languages. **Forget this folder's choices** in either men
 
 In folders without a choice, **Default languages…** (e.g. `ro, en`) picks the first subtitle and audio track in
 one of those languages; leave it empty to let the file decide.
+
+## Pictures and names
+
+Videos and folders show as cards; the button above each page switches back to a list. The picture is, in this order:
+
+1. An image next to the video: `Film.jpg`, `Film-poster.jpg`, or `poster.jpg` / `folder.jpg` / `cover.jpg` in its folder.
+2. A poster and description from [TMDB](https://www.themoviedb.org), only if you paste your own free API key in **Settings**.
+   Only titles and years are sent. *This product uses the TMDB API but is not endorsed or certified by TMDB.*
+3. A frame of the video, made on your PC.
+
+Names are tidied for display ("Rango (2011)" for `Rango.2011.2160p.BluRay.x265`); files are never renamed, and
+**Settings** turns it off.
+
+## Going online
+
+Hard Hat has no accounts, ads or tracking. It goes online only for what you play from the internet, and for:
+
+| What | When | Turn it off |
+| --- | --- | --- |
+| New version check (GitHub) | Once a day; sends nothing about you | Settings → Tell me about new versions |
+| Subtitles (OpenSubtitles.com) | When you search, or automatically once you add your API key | Settings → Download subtitles automatically |
+| Translations (MyMemory) | When you click a word | It's off until you press W |
+| Posters (TMDB) | Only with your own key | Remove the key |
 
 ## Your data
 
@@ -137,6 +181,8 @@ src/HardHatMediaPlayer/
   Services/              JSON store, folder scanning, tag reading, OpenSubtitles client
   Views/                 dialogs (prompt/confirm, subtitle search)
 scripts/make-icon.ps1    renders Assets/app.ico from Themes/AppMark.xaml
+tests/                   automated tests (dotnet test tests/HardHatMediaPlayer.Tests)
+scripts/test-installer.ps1 installs, checks and uninstalls the setup (clean machines only)
 scripts/build-release.ps1 builds the installer and portable zip into artifacts/
 installer/               Inno Setup script for the Windows installer
 ```

@@ -53,6 +53,38 @@ public sealed class ItemRow : PanelRow
 
     public bool HasThumbnail => Thumbnail != null;
 
+    // ---- Card view ----
+
+    private Poster? _poster;
+    private bool _posterAsked;
+
+    /// <summary>Fetches the card's picture; only called for cards that get on screen.</summary>
+    public Func<System.Threading.Tasks.Task<Poster?>>? LoadPoster { get; init; }
+
+    public Poster? Poster
+    {
+        get
+        {
+            if (!_posterAsked && LoadPoster != null)
+            {
+                _posterAsked = true;
+                _ = LoadAsync();
+            }
+            return _poster;
+        }
+        init { _poster = value; _posterAsked = true; }
+    }
+
+    private async System.Threading.Tasks.Task LoadAsync()
+    {
+        _poster = await LoadPoster!();
+        if (_poster != null) OnPropertyChanged(nameof(Poster));
+    }
+
+    /// <summary>How much was watched, 0–1; 0 hides the bar.</summary>
+    public double Watched { get; init; }
+    public bool IsFolder { get; init; }
+
     public override void Activate() => Invoke?.Invoke();
 
     public bool IsCurrent
@@ -70,6 +102,9 @@ public sealed class PanelPage
     public string RailKey { get; init; } = "";
     public List<PanelRow> Rows { get; init; } = new();
     public bool CanSort { get; init; } = true;
+
+    /// <summary>Has videos worth showing as cards (songs, albums and playlists stay a list).</summary>
+    public bool HasCards { get; init; }
     public string? EmptyText { get; init; }
     public Func<IReadOnlyList<MenuAction>>? Menu { get; init; }
 }
@@ -89,6 +124,13 @@ public sealed partial class PanelViewModel : ObservableObject
     [ObservableProperty] private bool _showDetails = true;
     [ObservableProperty] private string _countText = "";
     [ObservableProperty] private bool _isEmpty;
+
+    /// <summary>The user's choice between cards and a list.</summary>
+    [ObservableProperty] private bool _cardView;
+
+    /// <summary>Whether the rows on screen are cards. Very long pages stay lists: only those load row by row.</summary>
+    [ObservableProperty] private bool _showsCards;
+    private const int MaxCards = 500;
     [ObservableProperty] private string _emptyText = "";
 
     /// <summary>Replaced as a whole (one change notification) rather than edited row by row.</summary>
@@ -172,6 +214,8 @@ public sealed partial class PanelViewModel : ObservableObject
         if (!_suppressApply) Apply();
     }
 
+    partial void OnCardViewChanged(bool value) => Apply();
+
     partial void OnSortModeChanged(int value)
     {
         OnPropertyChanged(nameof(SortLabel));
@@ -211,7 +255,14 @@ public sealed partial class PanelViewModel : ObservableObject
             rows = actions.Concat(items);
         }
 
-        Rows = rows.ToList();
+        var shown = rows.ToList();
+        var cards = CardView && Page.HasCards && shown.Count <= MaxCards;
+        if (cards != ShowsCards)
+        {
+            Rows = Array.Empty<PanelRow>(); // don't lay the old rows out the new way
+            ShowsCards = cards;
+        }
+        Rows = shown;
         CurrentMediaPath = _currentMediaPath;
 
         var count = Rows.OfType<ItemRow>().Count(r => !r.IsAction);

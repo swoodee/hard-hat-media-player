@@ -27,6 +27,7 @@ public static class MenuBuilder
                 Template = new ControlTemplate(typeof(MenuItem)) { VisualTree = presenter },
             });
         }
+        menu.Opened += (_, _) => Motion.Enter(menu, fromY: placement == PlacementMode.Top ? 8 : -8, ms: 120);
         if (menu.Items.Count > 0) menu.IsOpen = true;
         return menu;
     }

@@ -9,6 +9,7 @@ public partial class InputDialog : Window
     private InputDialog(Window? owner, string title, string okText)
     {
         InitializeComponent();
+        Loaded += (_, _) => Controls.Motion.Enter((FrameworkElement)Content, fromY: 10);
         Owner = owner;
         TitleText.Text = title;
         OkButton.Content = okText;
